@@ -64,6 +64,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        shell: bash
         run: |
           set -Eeuo pipefail
           : "${RELEASE_TAG:?release_tag is required for a Release upload}"
