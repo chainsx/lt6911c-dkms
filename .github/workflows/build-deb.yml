@@ -14,11 +14,6 @@ on:
 permissions:
   contents: write
 
-env:
-  # A tag push always uses the pushed tag. A manual run publishes only when
-  # the release_tag input is supplied.
-  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
-
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -64,13 +59,16 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
       - name: Upload assets to the GitHub Release
-        if: github.event_name == 'push' || inputs.release_tag != ''
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
         run: |
-          set -eu
-          test -n "$RELEASE_TAG"
+          set -Eeuo pipefail
+          : "${RELEASE_TAG:?release_tag is required for a Release upload}"
+          echo "Publishing Release tag ${RELEASE_TAG} in ${GITHUB_REPOSITORY}"
+          gh --version
           assets=(
             dist/lt6911c-dkms_*.deb
             dist/lt6911c-dkms_*.deb.sha256
@@ -78,12 +76,18 @@ jobs:
             dist/radxa-zero3-lt6911c.dtbo.sha256
             dist/SHA256SUMS
           )
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-          else
+          printf 'asset %s\n' "${assets[@]}"
+          for asset in "${assets[@]}"; do
+            test -f "$asset"
+          done
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$RELEASE_TAG" \
-              --generate-notes \
-              "${assets[@]}"
+              --notes "Automated LT6911C DKMS and overlay build for $GITHUB_SHA."
           fi
+          gh release upload "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            "${assets[@]}" \
+            --clobber

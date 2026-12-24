@@ -54,7 +54,9 @@ contains a **Build and release LT6911C** workflow. Pushing a `v*` tag builds
 the package and uploads the deb, its checksum, and the standalone DTBO to that
 GitHub Release. A manual **Run workflow** action accepts an optional
 `release_tag` input for the same upload. Leaving the input empty keeps the run
-as a build-only artifact job.
+as a build-only artifact job. The workflow uses the repository `GITHUB_TOKEN`
+with `contents: write`; a `RELEASE_TOKEN` secret can be supplied when repository
+policy restricts release writes from the default token.
 
 The Debian package contains only the DKMS source. The device-tree overlay is a
 separate file and is intentionally not installed by the package.
