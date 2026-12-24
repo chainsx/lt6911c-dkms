@@ -1,4 +1,4 @@
-# LT6911C HDMI capture on Radxa ZERO 3E
+# 100ASK LT6911C HDMI-IN to CSI module
 
 This repository contains a kernel-only V4L2 subdevice driver and a separate
 Radxa ZERO 3E device-tree overlay for the four-lane 22-pin LT6911C HDMI-to-CSI
