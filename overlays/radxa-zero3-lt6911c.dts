@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "radxa,zero3", "rockchip,rk3566";
+
+	metadata {
+		title = "Radxa ZERO 3 LT6911C HDMI capture";
+		compatible = "radxa,zero3";
+		category = "camera";
+		exclusive = "csi2_dphy0", "GPIO3_C6";
+		description = "Four-lane CSI-2 YUV422 via RKCIF.";
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2m1_xfer>;
+	clock-frequency = <400000>;
+
+	lt6911c@2b {
+		status = "okay";
+		compatible = "lontium,lt6911c";
+		reg = <0x2b>;
+		/* CSI pin 17 (CAMERAB_PDN_L) to J2 pin 6 (CSI_RSTN). */
+		reset-gpios = <&gpio3 22 1>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "lt6911c";
+		rockchip,camera-module-lens-name = "hdmi";
+
+		port {
+			lt_out: endpoint {
+				remote-endpoint = <&lt_phy_in>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <324000000 408000000>;
+			};
+		};
+	};
+};
+
+&csi2_dphy_hw {
+	status = "okay";
+};
+
+/* DPHY0 owns the complete receiver on RK3566. */
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			lt_phy_in: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&lt_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			lt_phy_out: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&lt_csi_in>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+};
+
+&mipi_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			lt_csi_in: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&lt_phy_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			lt_csi_out: endpoint {
+				remote-endpoint = <&lt_cif_in>;
+			};
+		};
+	};
+};
+
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+
+	port {
+		lt_cif_in: endpoint {
+			remote-endpoint = <&lt_csi_out>;
+		};
+	};
+};

@@ -1,0 +1,12 @@
+#!/usr/bin/make -f
+
+module := $(wildcard dkms/lt6911c-*)
+
+%:
+	dh $@ --with dkms
+
+override_dh_install:
+	dh_install $(module)/lt6911c.c $(module)/Makefile usr/src/$(notdir $(module))
+
+override_dh_dkms:
+	dh_dkms -- $(module)/dkms.conf

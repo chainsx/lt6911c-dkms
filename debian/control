@@ -1,0 +1,16 @@
+Source: lt6911c
+Section: kernel
+Priority: optional
+Maintainer: chainsx <chainsx@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), dh-dkms
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: lt6911c-dkms
+Architecture: all
+Depends: ${misc:Depends}
+Description: DKMS driver for the Lontium LT6911C HDMI to CSI-2 bridge
+ This V4L2 subdevice driver connects a four-lane LT6911C receiver to
+ RKCIF on the Radxa ZERO 3E. It requires the Armbian Rockchip 6.1
+ vendor kernel, matching headers and a separately installed device
+ tree overlay.

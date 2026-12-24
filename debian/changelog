@@ -1,0 +1,23 @@
+lt6911c (0.6) unstable; urgency=medium
+
+  * Standardize the driver as a kernel-only V4L2 HDMI-to-CSI bridge.
+  * Remove module timing parameters and the userspace recovery sysfs control.
+  * Add automatic active-stream source monitoring and RKMODULE_GET_SKIP_FRAME.
+  * Align the Radxa ZERO 3E overlay with the official four-lane CSI graph.
+  * Keep optional userspace conversion tools out of the DKMS install path.
+
+ -- chainsx <chainsx@users.noreply.github.com>  Thu, 24 Dec 2026 03:00:00 +0800
+
+lt6911c (0.5) unstable; urgency=medium
+
+  * Support reduced-blanking 3840x2160 and 4096x2160 HDMI inputs.
+  * Remove the unconditional startup delay on stable inputs.
+
+ -- chainsx <chainsx@users.noreply.github.com>  Thu, 24 Dec 2026 02:00:00 +0800
+
+lt6911c (0.4.2) unstable; urgency=medium
+
+  * Package the LT6911C 0.4 DKMS driver for Armbian vendor kernels.
+  * Keep board configuration and capture utilities separate.
+
+ -- chainsx <chainsx@users.noreply.github.com>  Thu, 24 Dec 2026 01:00:00 +0800

@@ -1,0 +1,40 @@
+name: Build DKMS deb
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - name: Install build and test dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential debhelper dh-dkms \
+            device-tree-compiler libyuv-dev python3 shellcheck
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tools and compile the standalone overlay
+        run: |
+          shellcheck scripts/*.sh tools/*.sh tests/*.sh
+          tools/lt6911c-build-stream.sh
+          python3 -B -m unittest discover -s tests
+          dtc -@ -I dts -O dtb -o /tmp/radxa-zero3-lt6911c.dtbo overlays/radxa-zero3-lt6911c.dts
+      - name: Build and verify the package
+        run: scripts/build-deb.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lt6911c-dkms
+          path: |
+            dist/*.deb
+            dist/*.deb.sha256
+          if-no-files-found: error
