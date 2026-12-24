@@ -50,8 +50,11 @@ sudo apt install build-essential debhelper dh-dkms
 ```
 
 The resulting DKMS package and checksum are written to `dist/`. GitHub Actions
-contains a manual **Build DKMS deb** workflow. Select **Actions**, choose the
-workflow, and press **Run workflow**.
+contains a **Build and release LT6911C** workflow. Pushing a `v*` tag builds
+the package and uploads the deb, its checksum, and the standalone DTBO to that
+GitHub Release. A manual **Run workflow** action accepts an optional
+`release_tag` input for the same upload. Leaving the input empty keeps the run
+as a build-only artifact job.
 
 The Debian package contains only the DKMS source. The device-tree overlay is a
 separate file and is intentionally not installed by the package.

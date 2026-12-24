@@ -1,10 +1,23 @@
-name: Build DKMS deb
+name: Build and release LT6911C
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Upload the build to this GitHub Release tag. Leave empty for a build-only run.'
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
+
+env:
+  # A tag push always uses the pushed tag. A manual run publishes only when
+  # the release_tag input is supplied.
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
 
 jobs:
   build:
@@ -18,23 +31,59 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git build-essential debhelper dh-dkms \
+            ca-certificates git gh build-essential debhelper dh-dkms \
             device-tree-compiler libyuv-dev python3 shellcheck
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the tools and compile the standalone overlay
+      - name: Check the tools and compile the overlay
         run: |
           shellcheck scripts/*.sh tools/*.sh tests/*.sh
           tools/lt6911c-build-stream.sh
           python3 -B -m unittest discover -s tests
-          dtc -@ -I dts -O dtb -o /tmp/radxa-zero3-lt6911c.dtbo overlays/radxa-zero3-lt6911c.dts
-      - name: Build and verify the package
+          mkdir -p dist
+          dtc -@ -I dts -O dtb \
+            -o dist/radxa-zero3-lt6911c.dtbo \
+            overlays/radxa-zero3-lt6911c.dts
+      - name: Build and verify the DKMS package
         run: scripts/build-deb.sh
+      - name: Create release checksums
+        run: |
+          cd dist
+          sha256sum radxa-zero3-lt6911c.dtbo > radxa-zero3-lt6911c.dtbo.sha256
+          sha256sum lt6911c-dkms_*.deb radxa-zero3-lt6911c.dtbo > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lt6911c-dkms
+          name: lt6911c-release-assets
           path: |
-            dist/*.deb
-            dist/*.deb.sha256
+            dist/lt6911c-dkms_*.deb
+            dist/lt6911c-dkms_*.deb.sha256
+            dist/radxa-zero3-lt6911c.dtbo
+            dist/radxa-zero3-lt6911c.dtbo.sha256
+            dist/SHA256SUMS
           if-no-files-found: error
+      - name: Upload assets to the GitHub Release
+        if: github.event_name == 'push' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test -n "$RELEASE_TAG"
+          assets=(
+            dist/lt6911c-dkms_*.deb
+            dist/lt6911c-dkms_*.deb.sha256
+            dist/radxa-zero3-lt6911c.dtbo
+            dist/radxa-zero3-lt6911c.dtbo.sha256
+            dist/SHA256SUMS
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              "${assets[@]}"
+          fi
