@@ -41,7 +41,10 @@ class DriverContractTests(unittest.TestCase):
         self.assertIn("rkcif_set_fmt", self.source)
         self.assertIn("V4L2_PIX_FMT_SRGGB10", self.source)
         self.assertIn("V4L2_PIX_FMT_UYVY", self.source)
-        self.assertIn("register_kprobe", self.source)
+        # Format fields are corrected after the vendor callbacks return. A
+        # kretprobe is required because a normal kprobe post-handler runs
+        # after the first instruction, before the callback has finished.
+        self.assertIn("register_kretprobe", self.source)
 
     def test_fixed_four_lane_endpoint_contract(self):
         self.assertIn("lt->bus.num_data_lanes != LT_LANES", self.source)

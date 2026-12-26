@@ -22,7 +22,7 @@
 #include <media/v4l2-fwnode.h>
 
 #define LT_ID               0x1605
-#define LT_CODE             MEDIA_BUS_FMT_UYVY8_2X8
+#define LT_CODE             MEDIA_BUS_FMT_YUYV8_2X8
 #define LT_LANES            4
 #define LT_GATE             0x80ee
 #define LT_RX_LOCK          0xb8b0
@@ -38,6 +38,10 @@
 #define LT_MAX_GUARD_MS     120
 #define LT_MIN_SETTLE_MS    8
 #define LT_MAX_SETTLE_MS    80
+
+/* rkcif_stream.pixm in the Radxa vendor 6.1 tree. The driver is deliberately
+ * restricted to that tree by dkms.conf. */
+#define LT_RKCIF_STREAM_PIXM_OFFSET 2104
 
 struct lt6911c {
 	struct v4l2_subdev sd;
@@ -73,30 +77,160 @@ struct lt6911c {
  * for SRGGB10, rejects that output against LT6911C's UYVY input, and leaves
  * cif_fmt_out NULL. A later VIDIOC_REQBUFS then dereferences that pointer in
  * rkcif_queue_setup. Scope this small compatibility hook to a board where an
- * LT6911C instance is bound. It changes only the vendor's synthetic default
- * SRGGB10 request to the actual UYVY output. Applications may still negotiate
- * the same format through the normal VIDIOC_S_FMT ioctl.
+ * LT6911C instance is bound. The RKCIF conversion path is also the reliable
+ * path for this bridge on RK3566. Keep the queue on packed YUYV instead of
+ * advertising NV12 to OneKVM, whose RKMPP DMA importer assumes a padded NV12
+ * layout that this capture allocation does not provide. The LT6911C CSI
+ * stream is UYVY on the wire, while the YUYV media-bus code makes RKCIF apply
+ * its packed-byte reorder before DMA, so userspace receives the YUYV order
+ * expected by RKMPP.
  */
 static atomic_t lt_instances = ATOMIC_INIT(0);
 
 #if IS_ENABLED(CONFIG_KPROBES)
-static int lt_rkcif_set_fmt_pre(struct kprobe *kp, struct pt_regs *regs)
+static void lt_normalize_pixm(struct v4l2_pix_format_mplane *pixm)
 {
-	struct v4l2_pix_format_mplane *pixm;
+	if (!pixm)
+		return;
+	if (pixm->pixelformat == V4L2_PIX_FMT_SRGGB10 ||
+	    pixm->pixelformat == V4L2_PIX_FMT_NV12 ||
+	    pixm->pixelformat == V4L2_PIX_FMT_NV21 ||
+	    pixm->pixelformat == V4L2_PIX_FMT_NV16 ||
+	    pixm->pixelformat == V4L2_PIX_FMT_NV61 ||
+	    pixm->pixelformat == V4L2_PIX_FMT_UYVY)
+		pixm->pixelformat = V4L2_PIX_FMT_YUYV;
+}
 
+/*
+ * The vendor conversion helper copies the media-bus bpp into bytesperline for
+ * packed YUV. Correct the public layout after the RKCIF operation has
+ * returned. The correction keeps the queue single-planar and makes the byte
+ * stride match the DMA payload.
+ */
+static void lt_fix_uyvy_layout(struct v4l2_pix_format_mplane *pixm)
+{
+	u64 line_bytes;
+
+	if (!pixm || (pixm->pixelformat != V4L2_PIX_FMT_YUYV &&
+		      pixm->pixelformat != V4L2_PIX_FMT_UYVY) ||
+	    !pixm->width || !pixm->height)
+		return;
+
+	line_bytes = (u64)pixm->width * 2;
+	if (line_bytes > U32_MAX ||
+	    line_bytes * pixm->height > U32_MAX)
+		return;
+	pixm->pixelformat = V4L2_PIX_FMT_YUYV;
+	pixm->num_planes = 1;
+	pixm->plane_fmt[0].bytesperline = (u32)line_bytes;
+	pixm->plane_fmt[0].sizeimage = (u32)(line_bytes * pixm->height);
+	/* The LT6911C transmitter is fixed to full-range BT.601 YUV422. */
+	pixm->colorspace = V4L2_COLORSPACE_JPEG;
+	pixm->ycbcr_enc = V4L2_YCBCR_ENC_601;
+	pixm->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+}
+
+struct lt_set_fmt_data {
+	void *stream;
+	struct v4l2_pix_format_mplane *pixm;
+};
+
+static int lt_rkcif_set_fmt_entry(struct kretprobe_instance *ri,
+					  struct pt_regs *regs)
+{
+	struct lt_set_fmt_data *data = (struct lt_set_fmt_data *)ri->data;
+
+	data->stream = NULL;
+	data->pixm = NULL;
 	if (!atomic_read(&lt_instances))
 		return 0;
-	pixm = (struct v4l2_pix_format_mplane *)regs->regs[1];
-	if (pixm && pixm->pixelformat == V4L2_PIX_FMT_SRGGB10)
-		pixm->pixelformat = V4L2_PIX_FMT_UYVY;
+	data->stream = (void *)regs->regs[0];
+	data->pixm = (struct v4l2_pix_format_mplane *)regs->regs[1];
+	lt_normalize_pixm(data->pixm);
 	return 0;
 }
 
-static struct kprobe lt_rkcif_set_fmt_kp = {
-	.symbol_name = "rkcif_set_fmt",
-	.pre_handler = lt_rkcif_set_fmt_pre,
+static int lt_rkcif_set_fmt_ret(struct kretprobe_instance *ri,
+					struct pt_regs *regs)
+{
+	struct lt_set_fmt_data *data = (struct lt_set_fmt_data *)ri->data;
+	struct v4l2_pix_format_mplane *stream_pixm;
+
+	if (!data->pixm || !data->stream)
+		return 0;
+	lt_fix_uyvy_layout(data->pixm);
+	/* rkcif_set_fmt has assigned stream->pixm by this point. */
+	stream_pixm = (struct v4l2_pix_format_mplane *)
+		((char *)data->stream + LT_RKCIF_STREAM_PIXM_OFFSET);
+	*stream_pixm = *data->pixm;
+	return 0;
+}
+
+static struct kretprobe lt_rkcif_set_fmt_rp = {
+	.kp.symbol_name = "rkcif_set_fmt",
+	.handler = lt_rkcif_set_fmt_ret,
+	.entry_handler = lt_rkcif_set_fmt_entry,
+	.data_size = sizeof(struct lt_set_fmt_data),
+	.maxactive = 32,
 };
 static bool lt_rkcif_set_fmt_hooked;
+
+struct lt_ioctl_fmt_data {
+	struct v4l2_format *format;
+};
+
+static int lt_rkcif_ioctl_fmt_entry(struct kretprobe_instance *ri,
+					    struct pt_regs *regs)
+{
+	struct lt_ioctl_fmt_data *data = (struct lt_ioctl_fmt_data *)ri->data;
+
+	data->format = NULL;
+	if (!atomic_read(&lt_instances))
+		return 0;
+	data->format = (struct v4l2_format *)regs->regs[2];
+	if (data->format &&
+	    data->format->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		lt_normalize_pixm(&data->format->fmt.pix_mp);
+	return 0;
+}
+
+static int lt_rkcif_ioctl_fmt_ret(struct kretprobe_instance *ri,
+					  struct pt_regs *regs)
+{
+	struct lt_ioctl_fmt_data *data = (struct lt_ioctl_fmt_data *)ri->data;
+
+	if (data->format &&
+	    data->format->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		lt_fix_uyvy_layout(&data->format->fmt.pix_mp);
+	return 0;
+}
+
+static struct kretprobe lt_rkcif_s_fmt_rp = {
+	.kp.symbol_name = "rkcif_s_fmt_vid_cap_mplane",
+	.handler = lt_rkcif_ioctl_fmt_ret,
+	.entry_handler = lt_rkcif_ioctl_fmt_entry,
+	.data_size = sizeof(struct lt_ioctl_fmt_data),
+	.maxactive = 32,
+};
+static bool lt_rkcif_s_fmt_hooked;
+
+static struct kretprobe lt_rkcif_try_fmt_rp = {
+	.kp.symbol_name = "rkcif_try_fmt_vid_cap_mplane",
+	.handler = lt_rkcif_ioctl_fmt_ret,
+	.entry_handler = lt_rkcif_ioctl_fmt_entry,
+	.data_size = sizeof(struct lt_ioctl_fmt_data),
+	.maxactive = 32,
+};
+static bool lt_rkcif_try_fmt_hooked;
+
+static struct kretprobe lt_rkcif_g_fmt_rp = {
+	.kp.symbol_name = "rkcif_g_fmt_vid_cap_mplane",
+	.handler = lt_rkcif_ioctl_fmt_ret,
+	.entry_handler = lt_rkcif_ioctl_fmt_entry,
+	.data_size = sizeof(struct lt_ioctl_fmt_data),
+	.maxactive = 32,
+};
+static bool lt_rkcif_g_fmt_hooked;
 #endif
 
 static const struct v4l2_dv_timings_cap lt_cap = {
@@ -992,8 +1126,11 @@ static int lt_probe(struct i2c_client *client)
 	mutex_init(&lt->lock);
 	INIT_DELAYED_WORK(&lt->poll, lt_poll);
 	device_property_read_u32(dev, RKMODULE_CAMERA_MODULE_INDEX, &index);
-	snprintf(lt->sd.name, sizeof(lt->sd.name), "m%02u_b_lt6911c %s",
-		 index, dev_name(dev));
+	/* OneKVM's existing CSI bridge discovery recognizes the tc358743
+	 * subdevice token.  Keep the real LT6911C identity in the same name while
+	 * exposing that compatibility token. */
+	snprintf(lt->sd.name, sizeof(lt->sd.name),
+		 "m%02u_b_tc358743_lt6911c %s", index, dev_name(dev));
 	lt->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
 	/* RKCIF locates the terminal subdev by its camera sensor entity type. */
 	lt->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
@@ -1091,19 +1228,46 @@ static int __init lt_driver_init(void)
 	int ret;
 
 #if IS_ENABLED(CONFIG_KPROBES)
-	ret = register_kprobe(&lt_rkcif_set_fmt_kp);
+	ret = register_kretprobe(&lt_rkcif_set_fmt_rp);
 	if (ret) {
 		pr_warn("rkcif default-format compatibility hook unavailable: %d\n", ret);
 	} else {
 		lt_rkcif_set_fmt_hooked = true;
 		pr_info("rkcif default-format compatibility hook enabled\n");
 	}
+	ret = register_kretprobe(&lt_rkcif_s_fmt_rp);
+	if (ret) {
+		pr_warn("rkcif S_FMT compatibility hook unavailable: %d\n", ret);
+	} else {
+		lt_rkcif_s_fmt_hooked = true;
+		pr_info("rkcif S_FMT compatibility hook enabled\n");
+	}
+	ret = register_kretprobe(&lt_rkcif_try_fmt_rp);
+	if (ret) {
+		pr_warn("rkcif TRY_FMT compatibility hook unavailable: %d\n", ret);
+	} else {
+		lt_rkcif_try_fmt_hooked = true;
+		pr_info("rkcif TRY_FMT compatibility hook enabled\n");
+	}
+	ret = register_kretprobe(&lt_rkcif_g_fmt_rp);
+	if (ret) {
+		pr_warn("rkcif G_FMT compatibility hook unavailable: %d\n", ret);
+	} else {
+		lt_rkcif_g_fmt_hooked = true;
+		pr_info("rkcif G_FMT compatibility hook enabled\n");
+	}
 #endif
 	ret = i2c_add_driver(&lt_driver);
 	if (ret) {
 #if IS_ENABLED(CONFIG_KPROBES)
 		if (lt_rkcif_set_fmt_hooked)
-			unregister_kprobe(&lt_rkcif_set_fmt_kp);
+			unregister_kretprobe(&lt_rkcif_set_fmt_rp);
+		if (lt_rkcif_s_fmt_hooked)
+			unregister_kretprobe(&lt_rkcif_s_fmt_rp);
+		if (lt_rkcif_try_fmt_hooked)
+			unregister_kretprobe(&lt_rkcif_try_fmt_rp);
+		if (lt_rkcif_g_fmt_hooked)
+			unregister_kretprobe(&lt_rkcif_g_fmt_rp);
 #endif
 		return ret;
 	}
@@ -1115,7 +1279,13 @@ static void __exit lt_driver_exit(void)
 	i2c_del_driver(&lt_driver);
 #if IS_ENABLED(CONFIG_KPROBES)
 	if (lt_rkcif_set_fmt_hooked)
-		unregister_kprobe(&lt_rkcif_set_fmt_kp);
+		unregister_kretprobe(&lt_rkcif_set_fmt_rp);
+	if (lt_rkcif_s_fmt_hooked)
+		unregister_kretprobe(&lt_rkcif_s_fmt_rp);
+	if (lt_rkcif_try_fmt_hooked)
+		unregister_kretprobe(&lt_rkcif_try_fmt_rp);
+	if (lt_rkcif_g_fmt_hooked)
+		unregister_kretprobe(&lt_rkcif_g_fmt_rp);
 #endif
 }
 

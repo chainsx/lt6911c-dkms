@@ -2,7 +2,8 @@
 
 This repository contains a kernel-only V4L2 subdevice driver and a separate
 Radxa ZERO 3E device-tree overlay for the four-lane 22-pin LT6911C HDMI-to-CSI
-module. The bridge is exposed as a normal `UYVY8_2X8` V4L2 source. It detects
+module. The LT6911C sends UYVY bytes on CSI-2, and the kernel/RKCIF path
+exposes the captured stream as normal `YUYV8_2X8` / YUYV V4L2 output. It detects
 the active HDMI timing in the kernel, reports source-change events, and keeps
 its CSI link running without a userspace mode or latency parameter.
 
@@ -20,7 +21,7 @@ kernel driver also monitors the source while streaming and emits the standard
 change.
 
 The final ZERO 3E smoke test after reboot enumerated all 79 timings, exposed
-UYVY 1920x1080 without a format-setting command, and completed repeated
+YUYV 1920x1080 with a byte stride of 3840 without a format-setting command, and completed repeated
 no-signal stream attempts without a kernel fault. A live 1920x1080p60 source
 was then captured successfully at 60 fps for repeated 120-frame runs and a
 300-frame run. No CSI size, overflow, CRC, ECC, or frame-sequence counter
@@ -96,8 +97,11 @@ The active HDMI size and frame interval are selected by the source. The
 subdevice rejects attempts to force a different timing because LT6911C forwards
 the locked HDMI stream without scaling or cropping. The module includes a
 kernel-only compatibility fix for the packed-YUV default-format omission in
-this RKCIF kernel, so the normal request-buffers path is initialized as UYVY
-without a private argument. `VIDIOC_S_FMT` remains the standard buffer
+this RKCIF kernel, so the normal request-buffers path is initialized as packed
+YUYV without a private argument. The kretprobe correction is applied after
+TRY_FMT, S_FMT, G_FMT, and the vendor set-format callback return, so the
+reported byte stride remains `width * 2` and matches the DMA payload.
+`VIDIOC_S_FMT` remains the standard buffer
 negotiation ioctl for an application that follows a source-change event. A
 client that needs to follow hotplug should subscribe to
 `V4L2_EVENT_SOURCE_CHANGE`, query the new format, issue `VIDIOC_S_FMT` again,
